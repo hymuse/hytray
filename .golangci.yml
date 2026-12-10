@@ -1,0 +1,30 @@
+# golangci-lint 配置（v2 格式）。
+#
+# 口径：只开「能真跑起来且不靠人肉记」的 linter。gofmt 已在 CI 单独一步跑，
+# 这里不重复；govet 也单独跑，但保留在集合里是为了本地 `golangci-lint run` 一次看全。
+#
+# ★ CI 用 `only-new-issues: true`（等价 --new-from-rev）：本仓接入 lint 时已有 14 条
+# 历史告警（玻璃菜单引擎的未使用 var / 废弃 syscall API 等，见 HANDOFF §4），
+# 全量门会让 CI 恒红 ⇒ 只拦增量，新代码的同类问题一律不许进。
+
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: none
+  enable:
+    - errcheck      # 未处理的 error 返回值
+    - govet         # 标准 vet 检查
+    - ineffassign   # 赋值后从未使用
+    - misspell      # 英文拼写
+    - staticcheck   # 静态分析（含未使用代码、废弃 API）
+    - unconvert     # 多余的类型转换
+    - unused        # 未使用的标识符
+  exclusions:
+    # 测试文件里的 errcheck 噪音太大（t.Fatalf 已覆盖失败路径），不算问题。
+    rules:
+      - path: _test\.go
+        linters:
+          - errcheck

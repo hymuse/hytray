@@ -32,7 +32,26 @@ jobs:
           go-version: '1.27.3'
           cache: true
       - run: go vet ./...
-      - run: go test ./...
+      # -race：Linux 侧有 D-Bus 服务端 goroutine 与菜单版本号并发读写，
+      # 竞态只在带 -race 时暴露。Windows job 不加 —— 那边 -race 需要 mingw，
+      # 且托盘测试基本都是纯函数，收益不抵 CI 时长。
+      - run: go test -race ./...
+
+  # 静态检查：只拦**增量**。本仓接入 lint 时已有 14 条历史告警（玻璃菜单引擎的
+  # 未使用 var / 废弃 syscall API 等，见 HANDOFF §4），全量门会让 CI 恒红。
+  # only-new-issues 是官方推荐的「老项目接入」姿势：历史不追，新代码不许再犯。
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache: true
+      - uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.15
+          only-new-issues: true
 
   # 交叉编译：平台桩与 build tag 必须互斥。漏收窄 tag ⇒ 重复定义；
   # 漏建桩 ⇒ 链接期 undefined。两种错都只在这里红。
