@@ -4,7 +4,7 @@
 
 ## [Unreleased]
 
-（无）
+修复 UTF-16 码元计数（含 emoji 的菜单标签与 tooltip 被腰斩）、ICO 尺寸改以图像头为准、Windows 侧镜像名归一化与 helper 查杀正则转义；`servectl` 平台原语改为可替换 seam 并补编排层测试；CI 增 `-race` 与 golangci-lint 增量门。
 
 ## [v0.9.1] - 2026-12-10
 
