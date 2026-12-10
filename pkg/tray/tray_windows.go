@@ -355,7 +355,7 @@ func run(opts Options) error {
 	if !opts.V0Compat {
 		st.nid.uVersion = notifyIconVersion4
 	}
-	copy(st.nid.szTip[:], syscall.StringToUTF16(trimTip(opts.Tooltip))) // 末尾自带 0
+	copy(st.nid.szTip[:], utf16z(trimTip(opts.Tooltip))) // 末尾自带 0
 	Logf("窗口就绪 hwnd=%#x；%s；HICON=%#x；style=%d", hwnd, iconSrc, icon, style)
 
 	// 注册放到 goroutine：Shell_NotifyIcon 内部有 SendMessageTimeout，最长阻塞 4 秒，
@@ -470,7 +470,7 @@ func SetTooltip(text string) {
 		return
 	}
 	mu.Lock()
-	copy(st.nid.szTip[:], syscall.StringToUTF16(trimTip(text)))
+	copy(st.nid.szTip[:], utf16z(trimTip(text)))
 	nid := st.nid
 	mu.Unlock()
 	shellNotify(nimModify, &nid)
@@ -869,8 +869,8 @@ func ShowBalloon(title, text string, kind BalloonKind) {
 		info = niifInfo
 	}
 	nid.uFlags = nifInfo
-	copy(nid.szInfoTitle[:], syscall.StringToUTF16(trimUTF16(title, 63)))
-	copy(nid.szInfo[:], syscall.StringToUTF16(trimUTF16(text, 255)))
+	copy(nid.szInfoTitle[:], utf16z(trimUTF16(title, 63)))
+	copy(nid.szInfo[:], utf16z(trimUTF16(text, 255)))
 	nid.dwInfoFlags = info
 	shellNotify(nimModify, &nid)
 }
@@ -894,6 +894,20 @@ func trimUTF16(s string, max int) string {
 		n += w
 	}
 	return string(r)
+}
+
+// utf16z 字符串 → 带结尾 NUL 的 UTF-16 数组（szTip / szInfo 这类定长 WCHAR 数组要的形态）。
+//
+// 替代已废弃的 syscall.StringToUTF16：后者对含 NUL 的输入直接 panic，
+// windows.UTF16FromString 改为返回 error —— 这里按 C 语义截到第一个 NUL，
+// 与 Win32 侧「字符串到 0 为止」的预期一致。
+func utf16z(s string) []uint16 {
+	u, err := windows.UTF16FromString(s)
+	if err == nil {
+		return u
+	}
+	u, _ = windows.UTF16FromString(strings.SplitN(s, "\x00", 2)[0])
+	return u
 }
 
 func trimTip(s string) string { return trimUTF16(s, maxTipChars) }

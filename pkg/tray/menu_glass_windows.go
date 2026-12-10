@@ -103,26 +103,21 @@ var (
 	pSetTextColorGdi    = gdi32.NewProc("SetTextColor")
 	pRoundRect          = gdi32.NewProc("RoundRect")
 	pCreatePen          = gdi32.NewProc("CreatePen")
-	pGetStockObject     = gdi32.NewProc("GetStockObject")
 	pCreateCompatibleDC = gdi32.NewProc("CreateCompatibleDC")
 	pDeleteDC           = gdi32.NewProc("DeleteDC")
 	pGetTextExtent32    = gdi32.NewProc("GetTextExtentPoint32W")
 	pCreateDIBSection   = gdi32.NewProc("CreateDIBSection")
 	pUpdateLayeredWin   = user32.NewProc("UpdateLayeredWindow")
-	pBeginPaintProc     = user32.NewProc("BeginPaint")
-	pEndPaintProc       = user32.NewProc("EndPaint")
 	pBitBltProc         = gdi32.NewProc("BitBlt")
 	pCreateRoundRectRgn = gdi32.NewProc("CreateRoundRectRgn")
 	pSetWindowRgnProc   = user32.NewProc("SetWindowRgn")
 	pSetLayeredWinAttr  = user32.NewProc("SetLayeredWindowAttributes")
 
-	pSetFocusProc       = user32.NewProc("SetFocus")
 	pLoadCursor         = user32.NewProc("LoadCursorW")
 	pSetWindowsHookExW  = user32.NewProc("SetWindowsHookExW")
 	pUnhookWinHookExW   = user32.NewProc("UnhookWindowsHookEx")
 	pCallNextHookEx     = user32.NewProc("CallNextHookEx")
 	pSetWindowPosProc   = user32.NewProc("SetWindowPos")
-	pSetProcDpiCtx      = user32.NewProc("SetProcessDpiAwarenessContext")
 	pSetWinCompAttr     = user32.NewProc("SetWindowCompositionAttribute")
 	pTrackMouseEvent    = user32.NewProc("TrackMouseEvent")
 	pGetMonitorInfoW    = user32.NewProc("GetMonitorInfoW")
@@ -206,7 +201,6 @@ type menuState struct {
 	dark       bool
 	plateBuf   []byte  // 液态玻璃底板缓存（抓屏+blur+暗化+圆角，生成一次）
 	plateLuma  float64 // 底板平均亮度（hover / 分隔线按它派生一档差，固定灰值会失效）
-	blur       bool    //（遗留字段，ACCENT 已弃用）
 	scale      int     // dpi / 96
 	width      int
 	itemH      int
@@ -978,8 +972,7 @@ func (s *menuState) paintLayered() {
 	c.separator = uint32(sv)<<16 | uint32(sv)<<8 | uint32(sv)
 
 	// ② 内容（GDI，不透明像素）。所有几何量 ×ss 落到 2x 画布。
-	x0 := 6*s.scale/100*ss + padBig  // hover 高亮内缩（含外投影偏移）
-	tx := 18*s.scale/100*ss + padBig // 文字起点
+	x0 := 6*s.scale/100*ss + padBig // hover 高亮内缩（含外投影偏移）
 	hoverW := (cw - 12*s.scale/100) * ss
 	itemH := s.itemH * ss
 	sepH := s.sepH * ss
@@ -1016,12 +1009,11 @@ func (s *menuState) paintLayered() {
 		}
 		pSetTextColorGdi.Call(memB, uintptr(color))
 		label := utf16Ptr(it.Label)
-		txLine := tx
 		// ★所有项文字统一左对齐到 28ux（定稿）：左侧留固定图标槽，
 		// 有标记（圆点/竖线）就填、没有就空着 —— 空槽也占位，文字左缘成一条直线。
 		// 旧实现只给有标记的项让位 ⇒ 无标记项文字靠左 19px，选中态切换时文字还会左右跳。
 		// 圆点与竖线互斥（不会同列叠），但两者都在 x=17ux 中心线，28ux 起字不会盖字。
-		txLine = 28*s.scale/100*ss + padBig
+		txLine := 28*s.scale/100*ss + padBig
 		tr := rect{left: int32(txLine), right: int32((cw-10*s.scale/100)*ss + padBig), top: int32(y), bottom: int32(y + itemH)}
 		pDrawTextProc.Call(memB, uintptr(unsafe.Pointer(label)), uintptr(utf16Count(it.Label)),
 			uintptr(unsafe.Pointer(&tr)), uintptr(dtSingleline|dtVcenter|dtNoprefix))
@@ -1352,38 +1344,6 @@ func softCorners(bits unsafe.Pointer, w, h, radius, pad int) {
 	}
 }
 
-// edgePlate 底板内缘白描边（SDF 抗锯齿）：按每像素到圆角矩形轮廓的**有符号距离**
-// 计算白线覆盖度 —— 弧段与直边同一条数学曲线，天然平滑连贯（截图实测
-// 「圆角白边锯齿不连贯」= 像素阶梯判定无 AA）。
-// 白线画在软边羽化带内侧（线中心 = 板边界内 0.5px，半宽 0.75px + 0.5px AA 过渡），
-// alpha 恒 255，锯齿修复用**亮度渐变**（premultiply pass 不受影响）。
-func edgePlate(bits unsafe.Pointer, w, h, radius int) {
-	buf := (*[1 << 24]byte)(bits)[:w*h*4]
-	hw := 1.75 // 白线半宽：全亮段 1.5px —— **必须盖住弧段的像素离散抖动带**（±0.7px），
-	dC := -1.0 // 否则弧段像素在「全亮/渐变/羽化」间交错 = 特写实测里的强弱不匀（实测）
-	for py := 0; py < h; py++ {
-		for px := 0; px < w; px++ {
-			o := (py*w + px) * 4
-			if buf[o+3] != 0xFF {
-				continue // 只描不透明像素（羽化带本身保持平滑过渡）
-			}
-			d := plateSDF(float64(w), float64(h), float64(radius), float64(px), float64(py))
-			cov := hw + 0.5 - math.Abs(d-dC)
-			if cov <= 0 {
-				continue
-			}
-			if cov > 1 {
-				cov = 1
-			}
-			// 白线覆盖底板：亮度混合（alpha 恒 255，premultiply pass 不受影响）
-			c := cov
-			buf[o+0] = byte(float64(buf[o+0])*(1-c) + 0xFF*c)
-			buf[o+1] = byte(float64(buf[o+1])*(1-c) + 0xFF*c)
-			buf[o+2] = byte(float64(buf[o+2])*(1-c) + 0xFF*c)
-		}
-	}
-}
-
 // plateSDF 圆角矩形有符号距离（iq 经典公式）：板内 < 0，板外 > 0，边界 = 0。
 // 像素中心按 +0.5 取样。
 func plateSDF(w, h, r, x, y float64) float64 {
@@ -1472,7 +1432,7 @@ var mouseHookHandle uintptr
 // **只观察不拦截**（返回 CallNextHookEx 链），外部的点击照常送达目标窗口。
 // 位置取 GetCursorPos（点击瞬间光标 = 钩子 pt；避开 uintptr→Pointer 转换的 vet 告警）。
 func mouseHookProcFn(nCode, wParam, lParam uintptr) uintptr {
-	if nCode >= 0 && (wParam == wmLButtonDown || wParam == wmRButtonDown) {
+	if int32(nCode) >= 0 && (wParam == wmLButtonDown || wParam == wmRButtonDown) {
 		menuMu.Lock()
 		s := curMenu
 		menuMu.Unlock()
