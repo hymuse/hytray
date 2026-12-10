@@ -23,6 +23,7 @@
 //   - 内核不认业务：端口号、服务名、任务名、URL 都不许进 pkg/tray；图标由调用方传 []byte
 //   - 同 module 的 pkg/servectl 是配套运维后端，处理端口与任务启停；配置由调用方注入，
 //     不属于 GUI 内核，不受前一条约束
-//   - 非 Windows 走桩（ErrUnsupported），build tag 隔离，交叉构建不碰 user32 符号
+//   - 平台实现按 build tag 隔离：Windows 走 Win32、Linux 走 D-Bus SNI，其余平台走桩
+//     （ErrUnsupported）；交叉构建不碰别家平台的 API 符号
 //   - 不引第三方托盘库：会破坏「单二进制 + 交叉编译」口径（见 tray.go 包头注释）
 package tray

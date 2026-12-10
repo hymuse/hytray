@@ -1,4 +1,4 @@
-// Package tray 系统托盘图标（Windows 实现，其它平台返回 ErrUnsupported）。
+// Package tray 系统托盘图标（Windows 走 Win32、Linux 走 D-Bus SNI，其余平台返回 ErrUnsupported）。
 //
 // 本包的 API 与行为语义由 docs/TRAY-CONTRACT.md 定义 —— 那是唯一真源，
 // 实现与契约冲突时改实现，不是改契约。
@@ -9,8 +9,9 @@
 // x/sys」的口径不符。托盘真正需要的只有五个 Win32 面：Shell_NotifyIcon、一个隐藏窗口
 // 收鼠标消息、一个弹出菜单、一张 HICON、一个消息泵 —— 手写约 500 行。
 //
-// ⚠️ 平台边界：本包只在 `*_windows.go` 里实现，非 Windows 走 `tray_other.go` 的桩，
-// `GOOS=linux go vet ./...` 不会碰到任何 user32 符号。
+// ⚠️ 平台边界：Win32 实现只在 `*_windows.go`，Linux 的 D-Bus SNI 在 `*_linux.go`，
+// 其余平台走 `tray_unsupported.go` 的桩。`GOOS=linux go vet ./...` 不会碰到任何
+// user32 符号 —— 交叉构建不碰别家平台的 API 是这套 build tag 的硬约束。
 package tray
 
 import "errors"
