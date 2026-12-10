@@ -37,7 +37,7 @@ var ssPID = regexp.MustCompile(`pid=(\d+)`)
 
 // portOwnerPID 找出监听服务端口的 PID。
 // 优先 ss（iproute2，Ubuntu/Debian 标配）；没有 ss 才退 netstat（net-tools 需另装）。
-func portOwnerPID() (uint32, error) {
+var portOwnerPID = func() (uint32, error) {
 	port := Port()
 	if out, err := exec.Command("ss", "-ltnp").Output(); err == nil {
 		if pid, ok := scanSS(string(out), port); ok {
@@ -97,7 +97,7 @@ func localPort(addr string) string {
 
 // imageByPID 查进程镜像名。
 // 优先 /proc/<pid>/exe 软链的 basename：comm 被内核截断到 15 字节，长名字会失真。
-func imageByPID(pid uint32) (string, error) {
+var imageByPID = func(pid uint32) (string, error) {
 	base := "/proc/" + strconv.FormatUint(uint64(pid), 10)
 	if target, err := os.Readlink(base + "/exe"); err == nil {
 		name := filepath.Base(strings.TrimSuffix(target, " (deleted)"))
@@ -125,7 +125,7 @@ func unitName(name string) string {
 }
 
 // taskInstalled user unit 是否已注册（`systemctl --user cat` 对不存在的 unit 返回非零）。
-func taskInstalled(name string) bool {
+var taskInstalled = func(name string) bool {
 	if name == "" {
 		return false
 	}
@@ -133,7 +133,7 @@ func taskInstalled(name string) bool {
 }
 
 // runTask 拉起 user unit（不等就绪，等待逻辑在 servectl.go 的 startTask）。
-func runTask(name string) error {
+var runTask = func(name string) error {
 	unit := unitName(name)
 	if out, err := exec.Command("systemctl", "--user", "start", unit).CombinedOutput(); err != nil {
 		return fmt.Errorf("systemctl --user start %s 失败：%v（%s）", unit, err, trimOut(out))
@@ -142,7 +142,7 @@ func runTask(name string) error {
 }
 
 // endTasks 停止 user unit（尽力，没在跑是常态）。
-func endTasks(names ...string) {
+var endTasks = func(names ...string) {
 	for _, n := range names {
 		if n == "" {
 			continue
@@ -152,7 +152,7 @@ func endTasks(names ...string) {
 }
 
 // killByImage 按镜像名杀（comm 或 exe 的 basename 匹配，忽略 .exe 后缀与大小写）。
-func killByImage(image string) {
+var killByImage = func(image string) {
 	want := normImage(image)
 	if want == "" {
 		return
@@ -163,12 +163,12 @@ func killByImage(image string) {
 }
 
 // killPID 按 PID 杀。
-func killPID(pid uint32) { terminate(int(pid)) }
+var killPID = func(pid uint32) { terminate(int(pid)) }
 
 // killHelpers 按「命令行含配置关键字」杀掉本项目的 air 与 node（vite watch）。
 // ⛔ 只按命令行全匹配会连托盘自己一起杀 —— hymuse 的 HelperMatch 就是 "hymuse"，
 // 而托盘的命令行是 `hymuse-cli tray`。所以镜像名必须同时是 air / node 才动手。
-func killHelpers() {
+var killHelpers = func() {
 	match := current().HelperMatch
 	if match == "" {
 		return

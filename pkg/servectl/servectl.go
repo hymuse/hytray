@@ -12,16 +12,22 @@
 //	proc_linux.go    systemd --user / ss / procfs（信号）
 //	proc_other.go    其余平台全部返回「不支持」，只保证可编译
 //
-// 平台原语契约（每个 proc_<goos>.go 必须全部实现）：
+// 平台原语契约（每个 proc_<goos>.go 必须全部声明为**包级 var**）：
 //
-//	portOwnerPID() (uint32, error)   监听服务端口的进程 PID
-//	imageByPID(pid) (string, error)  进程镜像名（basename，不带路径）
-//	taskInstalled(name) bool         任务 / user unit 是否已注册
-//	runTask(name) error              拉起任务 / user unit
-//	endTasks(names ...string)        尽力结束（错误忽略，任务没在跑是常态）
-//	killByImage(image)               按镜像名杀（尽力）
-//	killPID(pid)                     按 PID 杀（尽力）
-//	killHelpers()                    按 Config.HelperMatch 杀 air / vite 残留（尽力）
+//	portOwnerPID  func() (uint32, error)  监听服务端口的进程 PID
+//	imageByPID    func(pid uint32) (string, error)  进程镜像名（basename，不带路径）
+//	taskInstalled func(name string) bool   任务 / user unit 是否已注册
+//	runTask       func(name string) error  拉起任务 / user unit
+//	endTasks      func(names ...string)    尽力结束（错误忽略，任务没在跑是常态）
+//	killByImage   func(image string)       按镜像名杀（尽力）
+//	killPID       func(pid uint32)         按 PID 杀（尽力）
+//	killHelpers   func()                   按 Config.HelperMatch 杀 air / vite 残留（尽力）
+//
+// ★ 为什么是 var 不是 func：本文件的流程编排（Stop / Restart / startTask / Mode）
+// 全部依赖这 8 个原语，而原语本身是子进程调用（schtasks / ss / taskkill），
+// 单测里没法真跑。声明成包级 var 就有了替换点 —— 测试替换后能断言「Stop 先断
+// helper 再杀进程」「Restart 停完按原模式拉回」这类顺序契约，而不必靠真机点托盘。
+// 生产路径零变化：各平台文件在编译期赋值，调用方看到的仍是普通函数调用。
 //
 // ⚠️ 杀进程纪律：air / node 是**多项目共用**的镜像名，按 IM 全杀会连坐别的
 // 项目的 dev。这里一律：端口归属按 PID 点杀；watch 残留按「命令行含 HelperMatch

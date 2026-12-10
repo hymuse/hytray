@@ -19,11 +19,11 @@ var errUnsupported = fmt.Errorf(
 	"servectl 启停在 %s 上尚未实现（当前支持 Windows 计划任务 / Linux systemd --user）",
 	runtime.GOOS)
 
-func portOwnerPID() (uint32, error)     { return 0, errUnsupported }
-func imageByPID(uint32) (string, error) { return "", errUnsupported }
-func taskInstalled(string) bool         { return false }
-func runTask(string) error              { return errUnsupported }
-func endTasks(...string)                {}
-func killByImage(string)                {}
-func killPID(uint32)                    {}
-func killHelpers()                      {}
+var portOwnerPID = func() (uint32, error) { return 0, errUnsupported }
+var imageByPID = func(uint32) (string, error) { return "", errUnsupported }
+var taskInstalled = func(string) bool { return false }
+var runTask = func(string) error { return errUnsupported }
+var endTasks = func(...string) {}
+var killByImage = func(string) {}
+var killPID = func(uint32) {}
+var killHelpers = func() {}
