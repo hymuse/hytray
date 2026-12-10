@@ -47,6 +47,10 @@ func menuIntrospectable(ms *menuServer) introspect.Introspectable {
 				{Name: "LayoutUpdated", Args: []introspect.Arg{
 					{Type: "u", Direction: "out"}, {Type: "i", Direction: "out"},
 				}},
+				// 只改属性、不动树结构的刷新信号（开关文字用这个，避免整树重建叠加菜单项）
+				{Name: "ItemsPropertiesUpdated", Args: []introspect.Arg{
+					{Type: "a(ia{sv})", Direction: "out"}, {Type: "a(ias)", Direction: "out"},
+				}},
 				{Name: "ItemActivationRequested", Args: []introspect.Arg{
 					{Type: "i", Direction: "out"}, {Type: "u", Direction: "out"},
 				}},
@@ -105,6 +109,38 @@ type dbusmenuGroup struct {
 	Properties map[string]dbus.Variant
 }
 
+// dbusPropUpdate 是 ItemsPropertiesUpdated 的一项，签名 `(ia{sv})`。
+type dbusPropUpdate struct {
+	ID    int32
+	Props map[string]dbus.Variant
+}
+
+// dbusPropRemoval 是 ItemsPropertiesUpdated 第二参数的一项，签名 `(ias)`。
+type dbusPropRemoval struct {
+	ID    int32
+	Names []string
+}
+
+// collectProps 按当前菜单状态构造每个节点的属性表，供 ItemsPropertiesUpdated 用。
+// ID 分配规则必须与 toLayoutDbus 一致（分隔线/无 ID 子菜单用负数），否则宿主
+// 按 ID propertySet 时匹配不上，文字还是不更新。
+func collectProps(items []MenuItem) []dbusPropUpdate {
+	alloc := &separatorIDAlloc{next: -1}
+	var out []dbusPropUpdate
+	var walk func([]MenuItem)
+	walk = func(list []MenuItem) {
+		for _, it := range list {
+			l := toLayoutDbus(it, alloc)
+			out = append(out, dbusPropUpdate{ID: l.ID, Props: l.Properties})
+			if len(it.Children) > 0 {
+				walk(it.Children)
+			}
+		}
+	}
+	walk(items)
+	return out
+}
+
 // dbusmenuEvent 是 EventGroup 的一项，签名 `(isvu)`。
 type dbusmenuEvent struct {
 	ID        int32
@@ -153,6 +189,22 @@ func (m *menuServer) Event(id int32, eventID string, data dbus.Variant, timestam
 		// ★ 回调在 D-Bus 读循环线程上执行，别在里面做长阻塞（契约 C-3）
 		m.opts.OnMenu(int(id))
 	}
+	// ★ 回调改了菜单文字（开关/单选等）必须通知宿主更新属性。
+	// 用 ItemsPropertiesUpdated（只改属性、不动树），**不能用 LayoutUpdated**：
+	// 后者让 AppIndicator 走 _requestLayoutUpdate 整树重建，
+	// _doLayoutUpdate 的 addChild/moveChild 增量逻辑在反复重建时会把菜单项叠加
+	// → 出现两条分隔线、两个子菜单（2026-12-10 真机实测）。
+	// ItemsPropertiesUpdated 对匹配 ID propertySet，树结构不变，不会叠加。
+	m.revision++
+	mu.Lock()
+	c := bus
+	mu.Unlock()
+	if c != nil && m.opts != nil {
+		updated := collectProps(m.menuItems())
+		// 签名 a(ia{sv})：每个节点 ID + 它的属性表；a(ias) 删除表传空
+		_ = c.Emit(dbusMenuPath, dbusMenuIface+".ItemsPropertiesUpdated",
+			updated, []dbusPropRemoval{})
+	}
 	return nil
 }
 
@@ -164,19 +216,20 @@ func (m *menuServer) EventGroup(events []dbusmenuEvent) ([]int32, *dbus.Error) {
 	return nil, nil
 }
 
-// AboutToShow 在菜单即将展开时被调用 —— 正是重新求值的最佳时机。
+// AboutToShow 在菜单即将展开时被调用。
 //
-// 返回 true 表示「布局变了，请重新 GetLayout」。我们恒返回 true：
-// 菜单内容本来就依赖实时状态（运行中 / 已停止），保守一点让宿主重拉最稳。
+// ★ 必须返回 false（布局未变）。返回 true 会让 ubuntu-appindicators 扩展
+// 调 _requestLayoutUpdate() → 重拉整棵树 → _doLayoutUpdate 销毁并重建所有菜单项
+// （addChild emit 'child-added'）→ 正在展开的子菜单项被替换 → 菜单「闪一下」消失
+// （2026-12-10 真机实测）。我们的菜单本来就在 GetLayout 时实时求值 opts.Menu()，
+// 不需要靠 AboutToShow 触发刷新。
 func (m *menuServer) AboutToShow(id int32) (bool, *dbus.Error) {
-	m.revision++
-	return true, nil
+	return false, nil
 }
 
-// AboutToShowGroup 批量版本。
+// AboutToShowGroup 批量版本：第一组 returnedIds 表示需要重拉的 ID，返回空。
 func (m *menuServer) AboutToShowGroup(ids []int32) ([]int32, []int32, *dbus.Error) {
-	m.revision++
-	return ids, nil, nil
+	return nil, nil, nil
 }
 
 // menuItems 取一次实时菜单（Menu 为 nil 时给空树，不让宿主崩）。
@@ -188,12 +241,54 @@ func (m *menuServer) menuItems() []MenuItem {
 }
 
 // toVariants 把菜单项列表包成 `av`。
+//
+// ★ 分隔线必须拿到唯一非零 ID：DBusMenu 规范里 ID 0 是根节点保留，
+// 而 ubuntu-appindicators 扩展的 _gcItems 从根 [0] 广度遍历子树，
+// 若分隔线子项也用 ID 0，根节点会被挂成自己的子节点 → 队列无限膨胀 →
+// GNOME Shell JS GC 风暴直至被 SIGKILL（2026-12-10 Hyper-V Ubuntu 实测复现）。
+// 业务 ID 由调用方给（正数），这里对分隔线派生负数 ID，天然不冲突且按层级顺序稳定。
 func toVariants(items []MenuItem) []dbus.Variant {
+	return toVariantsWithAlloc(items, &separatorIDAlloc{next: -1})
+}
+
+// separatorIDAlloc 给分隔线分配稳定的合成 ID（负数递减）。
+type separatorIDAlloc struct {
+	next int32
+}
+
+func (a *separatorIDAlloc) take() int32 {
+	id := a.next
+	a.next--
+	return id
+}
+
+// toVariantsWithAlloc 每次 GetLayout 新建 allocator，从 -1 开始按遍历顺序分配，
+// 保证同一棵菜单树里所有分隔线 ID 唯一且稳定（结构不变则 ID 不变）。
+func toVariantsWithAlloc(items []MenuItem, alloc *separatorIDAlloc) []dbus.Variant {
 	out := make([]dbus.Variant, 0, len(items))
 	for _, it := range items {
-		out = append(out, dbus.MakeVariant(toLayout(it)))
+		out = append(out, dbus.MakeVariant(toLayoutDbus(it, alloc)))
 	}
 	return out
+}
+
+// toLayoutDbus 生成供 D-Bus 传输的布局节点：需要合成 ID 的节点取负数 ID，
+// 普通项保留调用方 ID，子节点递归共用同一个 allocator（避免跨层 ID 撞车）。
+//
+// ★ 必须合成 ID 的两类节点（2026-12-10 Hyper-V Ubuntu 实测）：
+//  1. 分隔线：契约固定 ID=0，但 DBusMenu 里 0 是根节点保留。
+//  2. 子菜单节点（Children 非空）：Windows 侧 ID 被忽略故调用方常留 0，
+//     但 DBusMenu 里它要有自己的 ID；否则 _items.get(0) 命中根节点，
+//     宿主 _gcItems 从根 [0] 遍历时会把根挂成自己子节点 → 死循环 → SIGKILL。
+func toLayoutDbus(it MenuItem, alloc *separatorIDAlloc) dbusmenuLayout {
+	l := toLayout(it)
+	if it.Separator || (len(it.Children) > 0 && it.ID == 0) {
+		l.ID = alloc.take()
+	}
+	if len(it.Children) > 0 {
+		l.Children = toVariantsWithAlloc(it.Children, alloc)
+	}
+	return l
 }
 
 // toLayout 把一条 MenuItem 转成 DBusMenu 节点。
@@ -224,9 +319,15 @@ func toLayout(it MenuItem) dbusmenuLayout {
 		"enabled": dbus.MakeVariant(!it.Disabled),
 		"visible": dbus.MakeVariant(true),
 	}
+	// ★ toggle-state 必须始终输出（选中=1，未选中=0），不能只在 Checked 时输出：
+	// ItemsPropertiesUpdated 靠 propertySet 更新属性，若未勾选时不发 toggle-state，
+	// 宿主端该菜单项残留上一次的 state=1 ⇒ 切换 A/B 时两个都显示勾、去不掉
+	// （2026-12-10 真机实测）。toggle-type 只在有勾选语义的项上给，避免普通项画出勾选框。
 	if it.Checked {
 		props["toggle-type"] = dbus.MakeVariant("checkmark")
 		props["toggle-state"] = dbus.MakeVariant(int32(1))
+	} else {
+		props["toggle-state"] = dbus.MakeVariant(int32(0))
 	}
 	if len(it.Children) > 0 {
 		props["children-display"] = dbus.MakeVariant("submenu")
@@ -243,26 +344,58 @@ func flatten(items []MenuItem, into map[int32]map[string]dbus.Variant) map[int32
 	if into == nil {
 		into = map[int32]map[string]dbus.Variant{}
 	}
-	for _, it := range items {
-		l := toLayout(it)
-		if l.ID != 0 {
-			into[l.ID] = l.Properties
-		}
-		if len(it.Children) > 0 {
-			flatten(it.Children, into)
-		}
-	}
+	alloc := &separatorIDAlloc{next: -1}
+	flattenWithAlloc(items, into, alloc)
 	return into
 }
 
-// findSubtree 在树里找指定 ID 的节点（子菜单被单独请求时用）。
-func findSubtree(items []MenuItem, id int32) (dbusmenuLayout, bool) {
+func flattenWithAlloc(items []MenuItem, into map[int32]map[string]dbus.Variant, alloc *separatorIDAlloc) {
 	for _, it := range items {
-		if int32(it.ID) == id {
-			return toLayout(it), true
+		l := toLayoutDbus(it, alloc)
+		// 分隔线不进属性查询表（它没有可查的业务属性），但仍消耗了 allocator 编号，
+		// 保证与 GetLayout 的分隔线 ID 一致（宿主 getGroupProperties 拿同一 ID 时可不认）。
+		if !it.Separator && l.ID != 0 {
+			into[l.ID] = l.Properties
 		}
 		if len(it.Children) > 0 {
-			if got, ok := findSubtree(it.Children, id); ok {
+			flattenWithAlloc(it.Children, into, alloc)
+		}
+	}
+}
+
+// findSubtree 在树里找指定「传输层 ID」的节点（子菜单被宿主单独请求时用）。
+//
+// ★ 必须按 toLayoutDbus 的同一顺序、同一规则推进 allocator：
+// 分隔线与无 ID 子菜单会消耗负数号，业务 ID 节点不消耗。
+// 宿主拿到的是传输层 ID（可能是合成负数），用业务 ID 匹配会永远找不到 ⇒ 子菜单空白。
+func findSubtree(items []MenuItem, id int32) (dbusmenuLayout, bool) {
+	alloc := &separatorIDAlloc{next: -1}
+	return findSubtreeWithAlloc(items, id, alloc)
+}
+
+func findSubtreeWithAlloc(items []MenuItem, id int32, alloc *separatorIDAlloc) (dbusmenuLayout, bool) {
+	for _, it := range items {
+		// 先算出这个节点在传输层的 ID（消耗 allocator 的规则必须与 toLayoutDbus 一致）
+		needsSynthetic := it.Separator || (len(it.Children) > 0 && it.ID == 0)
+		var transportID int32
+		if needsSynthetic {
+			transportID = alloc.take()
+		} else {
+			transportID = int32(it.ID)
+		}
+
+		if !it.Separator && transportID == id {
+			// 命中：当前节点号已被上面 take（或本来就是业务 ID），alloc.next 指向
+			// 下一个可用号。子节点必须用**当前** alloc 继续分配，才能与 GetLayout(0)
+			// 返回的整棵树 ID 一致（宿主缓存按 ID 匹配，不一致会导致菜单项对不上）。
+			l := toLayout(it) // 内部递归会被下面覆盖（浪费一次，但保持构造复用）
+			l.ID = transportID
+			l.Children = toVariantsWithAlloc(it.Children, alloc)
+			return l, true
+		}
+
+		if len(it.Children) > 0 {
+			if got, ok := findSubtreeWithAlloc(it.Children, id, alloc); ok {
 				return got, true
 			}
 		}

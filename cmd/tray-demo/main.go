@@ -12,13 +12,26 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	tray "github.com/hymuse/hytray/pkg/tray"
 )
 
-//go:embed assets/tray.ico
-var icoBytes []byte
+// 三张图标轮换，点「换图标」依次切换，用来肉眼验证 SetIcon 运行时换图。
+// 文件名按 HY 图案主色命名（背景均透明）：蓝 / 白 / 黑。
+//
+//go:embed assets/tray-blue.ico
+var icoBlue []byte
+
+//go:embed assets/tray-white.ico
+var icoWhite []byte
+
+//go:embed assets/tray-black.ico
+var icoBlack []byte
+
+var allIcons = [][]byte{icoBlue, icoWhite, icoBlack}
+var iconNames = []string{"蓝色图标", "白色图标", "黑色图标"}
 
 const (
 	idStatus = 1
@@ -58,6 +71,7 @@ func main() {
 
 	on := !*stateOff
 	pick := "A"
+	iconIndex := 0 // 当前图标索引（原始 0 → 1 → 2 → 0 轮换）
 
 	if *printMenu {
 		items := demoMenu(&on, &pick)
@@ -158,7 +172,7 @@ func main() {
 		go func() {
 			time.Sleep(1500 * time.Millisecond)
 			tray.SetTooltip("hytray demo · 自检改过 tooltip")
-			if err := tray.SetIcon(icoBytes); err != nil {
+			if err := tray.SetIcon(icoBlue); err != nil {
 				tray.Logf("自检 SetIcon 失败：%v", err)
 			} else {
 				tray.Logf("自检 SetIcon 成功")
@@ -169,7 +183,7 @@ func main() {
 	}
 
 	err = tray.Run(tray.Options{
-		Icon:    icoBytes,
+		Icon:    icoBlue,
 		Tooltip: "hytray demo · 右键出菜单",
 		Style:   menuStyle,
 		Theme:   tray.ThemeAuto, // 跟随系统明暗：深色系统下用深色菜单
@@ -183,18 +197,38 @@ func main() {
 			tray.Logf("OnMenu 收到 id=%d", id)
 			switch id {
 			case idToggle:
+				// label 显示「点击后会变成什么」：运行中显示「关」，已停止显示「开」。
+				// 所以点击时 on 即将取反 —— 动作就是切换前的 label，切换后 label 反过来。
+				act, next := "关", "已停止"
+				if !on { // 切换前是「关」状态 ⇒ 这次动作是「开」
+					act, next = "开", "运行中"
+				}
 				on = !on
 				tray.SetTooltip(fmt.Sprintf("hytray demo · 开关=%v", on))
+				// tooltip 在 GNOME AppIndicator 里不显示，菜单点完就收起 ⇒ 不弹通知等于没反应。
+				// ★ 通知只讲「刚点了什么 + 顶部变成什么」，不描述菜单 label
+				// （label 此时已翻成相反值，宿主还缓存着旧快照，对着看就像"反了"）。
+				tray.ShowBalloon("已切到「"+act+"」", "顶部状态现在是「"+next+"」", tray.BalloonInfo)
 			case idA:
 				pick = "A"
+				tray.ShowBalloon("选了 A", "选项 A 已勾选，选项 B 已取消——下次右键子菜单能看到", tray.BalloonInfo)
 			case idB:
 				pick = "B"
+				tray.ShowBalloon("选了 B", "选项 B 已勾选，选项 A 已取消——下次右键子菜单能看到", tray.BalloonInfo)
 			case idDeep:
 				tray.Logf("点了深层项")
 			case idIcon:
-				// 运行时换图标：真实项目里用来表达「运行中 / 已停止」。
-				if err := tray.SetIcon(icoBytes); err != nil {
+				// 运行时换图标：三张 ico 依次轮换（蓝 → 白 → 黑 → 蓝）。
+				iconIndex = (iconIndex + 1) % len(allIcons)
+				ico := allIcons[iconIndex]
+				name := iconNames[iconIndex]
+				if err := tray.SetIcon(ico); err != nil {
 					tray.Logf("SetIcon 失败：%v", err)
+					tray.ShowBalloon("换图标失败", err.Error(), tray.BalloonWarn)
+				} else {
+					// 通知立即发：ShowBalloon 已用 replacesID 替换上一条，屏幕只留最新，
+					// 连点也不会积压成「滞后一个操作」的历史队列。
+					tray.ShowBalloon("图标换好了", "现在是"+name+"——看顶栏托盘图标", tray.BalloonInfo)
 				}
 			case idWarn:
 				tray.ShowBalloon("测试警告", "这是一条 BalloonWarn 级别的通知", tray.BalloonWarn)
@@ -235,13 +269,21 @@ func demoMenu(on *bool, pick *string) []tray.MenuItem {
 	if *on {
 		state, dot = "运行中 · demo", tray.DotRun
 	}
-	return []tray.MenuItem{
+	// 玻璃菜单自绘仅 Windows 支持；Linux 下点了没观感变化（降级原生），
+	// 留着只会误导 ⇒ 非 Windows 不放这一项（主人 2026-12-10 定）。
+	style := []tray.MenuItem{}
+	if runtime.GOOS == "windows" {
+		style = append(style, tray.MenuItem{ID: idStyle, Label: "切换为玻璃菜单"})
+	}
+	return append([]tray.MenuItem{
 		{ID: idStatus, Label: state, Disabled: true, Dot: dot},
 		{Separator: true},
-		{ID: idToggle, Label: "切换开关", Checked: *on},
-		{ID: idIcon, Label: "换一次图标"},
+		// 用「开/关」文字切换而非对勾：对勾是「选中态」语义，点一次取消一次，
+		// 但菜单收起后看不出来；文字直接陈述当前状态，一眼就懂。
+		{ID: idToggle, Label: onOffLabel(!*on)},
+		{ID: idIcon, Label: "换图标"},
 		{ID: idWarn, Label: "弹一条警告通知"},
-		{ID: idStyle, Label: "切换为玻璃菜单"},
+	}, append(style, []tray.MenuItem{
 		{Label: "子菜单示例", Children: []tray.MenuItem{
 			{ID: idA, Label: "选项 A", Checked: *pick == "A"},
 			{ID: idB, Label: "选项 B", Checked: *pick == "B"},
@@ -252,7 +294,17 @@ func demoMenu(on *bool, pick *string) []tray.MenuItem {
 		}},
 		{Separator: true},
 		{ID: idQuit, Label: "退出"},
+	}...)...)
+}
+
+// onOffLabel 把「点击后的目标状态」转成菜单文字（开 / 关）。
+// 菜单项显示的是「点它会变成什么」，不是当前状态：
+// 运行中显示「关」（点它关闭），已停止显示「开」（点它开启）。
+func onOffLabel(on bool) string {
+	if on {
+		return "开"
 	}
+	return "关"
 }
 
 // demoMenuFlat 给玻璃样式用的扁平菜单：无子菜单（自绘引擎不支持）、无快捷键列。
@@ -264,7 +316,7 @@ func demoMenuFlat(on *bool, pick *string) []tray.MenuItem {
 	return []tray.MenuItem{
 		{ID: idStatus, Label: state, Disabled: true, Dot: dot},
 		{Separator: true},
-		{ID: idToggle, Label: "切换开关", Checked: *on},
+		{ID: idToggle, Label: onOffLabel(!*on)},
 		{ID: idA, Label: "选项 A", Checked: *pick == "A"},
 		{ID: idB, Label: "选项 B", Checked: *pick == "B"},
 		{ID: idDeep, Label: "警告状态（不可点）", Disabled: true, Dot: tray.DotWarn},

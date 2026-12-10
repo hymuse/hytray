@@ -37,6 +37,9 @@ var (
 	item    *sniItem
 	doneCh  chan struct{}
 	quitOne sync.Once
+	// notifyID 上一条通知的 ID：下一条用 replacesID 替换它，屏幕上永远只留最新一条。
+	// 否则连点操作会在通知中心堆一串历史通知，看上去像「通知滞后一个操作」。
+	notifyID uint32
 )
 
 // sniTooltip SNI 的 ToolTip 属性，签名 `(sa(iiay)ss)`：
@@ -264,9 +267,10 @@ func SetIcon(ico []byte) error {
 	if p == nil || conn == nil {
 		return errors.New("tray: 尚未 Run")
 	}
-	if e := p.Set(sniIface, "IconPixmap", dbus.MakeVariant(pixmaps)); e != nil {
-		return e
-	}
+	// ★ 用 SetMust 而非 Set：SNI 的 IconPixmap 对客户端是只读属性（规范），
+	// 库内部更新应绕过 Writable 校验——Set() 会因只读返回 ErrReadOnly
+	// （2026-12-10 真机实测「换一次图标」失败根因）。SetTooltip 同此路径。
+	p.SetMust(sniIface, "IconPixmap", pixmaps)
 	p.SetMust(sniIface, "ToolTip", sniTooltip{Pixmaps: pixmaps, Title: "hymuse"})
 	return conn.Emit(sniObjPath, sniIface+".NewIcon")
 }
@@ -296,10 +300,25 @@ func ShowBalloon(title, msg string, kind BalloonKind) {
 	}
 	hints := map[string]dbus.Variant{"urgency": dbus.MakeVariant(urgency)}
 	// Notify(appName, replacesID, appIcon, summary, body, actions, hints, expireTimeout)
+	// ★ replacesID 用上一条通知的 ID 替换它，屏幕上永远只留最新一条。
+	// 连点操作时若每次都 replacesID=0，通知中心会堆一串历史通知，
+	// 用户看到的是积压队列 ⇒ 感觉「通知是上个操作的」（2026-12-10 实测）。
+	mu.Lock()
+	replaceID := notifyID
+	mu.Unlock()
 	call := conn.Object(notifyIface, notifyObj).Call(notifyIface+".Notify", 0,
-		"hymuse", uint32(0), "", title, msg, []string{}, hints, int32(5000))
+		"hymuse", replaceID, "", title, msg, []string{}, hints, int32(5000))
 	if call.Err != nil {
 		Logf("tray: 发通知失败：%v", call.Err)
+		return
+	}
+	// 记下新 ID，供下一条替换。Notify 返回值是 uint32。
+	if len(call.Body) > 0 {
+		if id, ok := call.Body[0].(uint32); ok {
+			mu.Lock()
+			notifyID = id
+			mu.Unlock()
+		}
 	}
 }
 
