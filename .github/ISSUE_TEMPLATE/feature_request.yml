@@ -1,0 +1,49 @@
+name: 功能建议
+description: 想要托盘支持某种能力，或对现有 API 有改进想法
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提之前先看一眼 [`docs/TRAY-CONTRACT.md`](../blob/main/docs/TRAY-CONTRACT.md) §2.4
+        「暂不支持」表 —— 那条列的每一项都写了**什么条件下会重开**，你的场景可能正好是那个条件。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你遇到的问题
+      description: 先说场景，别直接说方案 —— 方案往往不是唯一解
+      placeholder: 我的服务在 Linux 上也想让菜单显示启停状态，但现在 ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 你希望的解法
+      placeholder: 希望 SetTooltip 在 Linux 上也能 ...
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 涉及范围
+      multiple: true
+      options:
+        - pkg/tray（GUI 内核）
+        - pkg/servectl（启停后端）
+        - Linux 支持
+        - macOS 支持
+        - 文档 / 示例
+        - 其它
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: contract-check
+    attributes:
+      label: 契约检查
+      options:
+        - label: 我确认这个建议不会让 `pkg/tray` 引入业务概念（端口号 / 服务名 / 任务名 / URL）
+          required: true
+        - label: 我确认这不是契约 §2.4「暂不支持」里已经明确拒绝的能力
+          required: true

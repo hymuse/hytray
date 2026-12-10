@@ -1,0 +1,92 @@
+name: Bug 报告
+description: 图标不显示、菜单点不动、编译失败这类问题
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        先看排障顺序，能省一半来回：
+
+        1. **托盘日志** —— 托盘常由计划任务隐身启动，没有 stdout，问题全在日志里。
+           demo 写 `%TEMP%\hytray-demo.log`；你自己的项目看 `tray.Logf` 指到哪。
+        2. **菜单结构** —— `go run ./cmd/tray-demo --menu-print`，不用点也能看到菜单长什么样。
+        3. **图标不见了** —— Win11 默认折进 `^` 溢出区；Linux/GNOME 需要 AppIndicator 扩展。
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 发生了什么
+      description: 期望的行为 vs 实际的行为
+      placeholder: 右键图标没反应，日志里出现 ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤
+      description: 能贴最小复现代码最好
+      placeholder: |
+        1. go run ./cmd/tray-demo
+        2. 右键图标
+        3. ...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 平台
+      multiple: true
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux（KDE）
+        - Linux（GNOME + AppIndicator 扩展）
+        - Linux（其它 / Waybar）
+        - macOS
+        - 其它
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: hytray 版本
+      description: tag 或 commit 号
+      placeholder: v0.8.0
+    validations:
+      required: true
+
+  - type: input
+    id: go-version
+    attributes:
+      label: Go 版本
+      placeholder: go1.27.3 windows/amd64
+    validations:
+      required: true
+
+  - type: dropdown
+    id: style
+    attributes:
+      label: 菜单样式
+      options:
+        - StyleNative（系统原生）
+        - StyleGlass（自绘玻璃，仅 Windows）
+        - 不确定
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 托盘日志
+      description: 贴 `tray.Logf` 的输出（去掉敏感信息）
+      render: text
+
+  - type: textarea
+    id: menu-print
+    attributes:
+      label: 菜单结构
+      description: `go run ./cmd/tray-demo --menu-print` 的输出
+      render: text

@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  # Windows：完整实现（含自绘玻璃菜单、原生菜单、气泡通知）
+  test-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache: true
+      - name: Check formatting
+        shell: bash
+        run: test -z "$(git ls-files '*.go' | xargs gofmt -l)" || (git ls-files '*.go' | xargs gofmt -l && exit 1)
+      - run: go vet ./...
+      - run: go test ./...
+
+  # Linux：D-Bus SNI 实现。★ 这条不能省 —— tray_linux_test.go / menu_linux_test.go
+  # 带 //go:build linux，在 Windows runner 上一个都不会执行。
+  test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache: true
+      - run: go vet ./...
+      - run: go test ./...
+
+  # 交叉编译：平台桩与 build tag 必须互斥。漏收窄 tag ⇒ 重复定义；
+  # 漏建桩 ⇒ 链接期 undefined。两种错都只在这里红。
+  cross-build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [darwin, freebsd, openbsd]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache: true
+      - name: Build for ${{ matrix.goos }}
+        run: GOOS=${{ matrix.goos }} CGO_ENABLED=0 go build ./...

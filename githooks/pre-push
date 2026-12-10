@@ -1,0 +1,25 @@
+#!/bin/sh
+# 身份守卫：按目录映射核对 user.email，不匹配则拦截 push。
+# 紧急放行: git push --no-verify
+MAP="$HOME/.git-account-map.conf"
+[ -f "$MAP" ] || exit 0
+top="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+top="${top%/}/"
+email_now="$(git config user.email 2>/dev/null)" || exit 0
+[ -n "$email_now" ] || exit 0
+expected=""
+while IFS='|' read -r _al _gu email wd _key; do
+  [ -n "$wd" ] || continue
+  case "$top" in
+    "$wd"*) expected="$email" ;;
+  esac
+done < "$MAP"
+[ -n "$expected" ] || exit 0
+if [ "$email_now" != "$expected" ]; then
+  echo "pre-push 拦截: 身份不匹配" >&2
+  echo "  当前 user.email : $email_now" >&2
+  echo "  目录归属期望    : $expected ($top)" >&2
+  echo "仓库可能放错了目录。核对 git config user.email，或 --no-verify 强推。" >&2
+  exit 1
+fi
+exit 0
