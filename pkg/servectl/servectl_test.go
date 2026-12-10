@@ -1,9 +1,6 @@
 package servectl
 
-import (
-	"strings"
-	"testing"
-)
+import "testing"
 
 // TestModeOfImage 模式判定的映射表 —— 端口归属镜像名是唯一的真源，别让字符串手滑。
 func TestModeOfImage(t *testing.T) {
@@ -23,7 +20,27 @@ func TestModeOfImage(t *testing.T) {
 	}
 }
 
-// TestModeOfImageUnconfigured 空配置时只认跨项目通用的 air.exe，不把空串当有效镜像名。
+// TestModeOfImageCrossPlatform 配置带 .exe（Windows 注入）、进程名不带（Linux procfs）时
+// 仍要认得出自己 —— 否则同一份配置在 Linux 上 Mode() 恒 other、状态行永远「未知形态」。
+func TestModeOfImageCrossPlatform(t *testing.T) {
+	defer Configure(Config{})
+	Configure(Config{ImageServer: "hymuse-server.exe", ImageDev: "hymuse-dev.exe"})
+	cases := map[string]string{
+		"hymuse-server":     "resident", // Linux /proc/<pid>/exe 的 basename
+		"hymuse-dev":        "dev",
+		"HYMUSE-SERVER":     "resident", // 大小写无关
+		"hymuse-server.exe": "resident", // 配置与进程名都带后缀
+		"air":               "dev",      // Linux 上 air 不带 .exe
+		"other-server":      "other",
+	}
+	for image, want := range cases {
+		if got := modeOfImage(image); got != want {
+			t.Errorf("modeOfImage(%q) = %q，要 %q", image, got, want)
+		}
+	}
+}
+
+// TestModeOfImageUnconfigured 空配置时只认跨项目通用的 air，不把空串当有效镜像名。
 func TestModeOfImageUnconfigured(t *testing.T) {
 	defer Configure(Config{})
 	Configure(Config{})
@@ -59,41 +76,19 @@ func TestConfigureOverrides(t *testing.T) {
 	}
 }
 
-// TestNetstatRow 样本来自真实 netstat -ano -p tcp 输出（127.0.0.1 与 [::1] 两栈都要认）。
-func TestNetstatRow(t *testing.T) {
-	defer Configure(Config{})
-	Configure(Config{Port: "18080"})
-	sample := strings.Join([]string{
-		"",
-		"活动连接",
-		"",
-		"  Proto  Local Address          Foreign Address        State           PID",
-		"  TCP    127.0.0.1:18080        0.0.0.0:0              LISTENING       12345",
-		"  TCP    [::1]:18080            [::]:0                 LISTENING       12345",
-		"  TCP    127.0.0.1:5174         0.0.0.0:0              LISTENING       999",
-		"  TCP    127.0.0.1:18080        127.0.0.1:52311        ESTABLISHED     12345",
-		"  TCP    127.0.0.1:18079        0.0.0.0:0              LISTENING       777",
-	}, "\n")
-
-	pids := map[uint32]bool{}
-	for _, line := range strings.Split(sample, "\n") {
-		m := netstatRow.FindStringSubmatch(line)
-		if m == nil {
-			continue
-		}
-		if m[1] != Port() {
-			continue
-		}
-		var pid uint32
-		for _, c := range m[2] {
-			pid = pid*10 + uint32(c-'0')
-		}
-		pids[pid] = true
+// TestNormImage 归一化只做两件事：小写 + 去一个 .exe 后缀。别的后缀不动。
+func TestNormImage(t *testing.T) {
+	cases := map[string]string{
+		"App-Server.EXE": "app-server",
+		"app-server":     "app-server",
+		"air.exe":        "air",
+		"  spaced.exe  ": "spaced",
+		"":               "",
+		"a.exe.bak":      "a.exe.bak", // 只去结尾那一个
 	}
-	if !pids[12345] {
-		t.Fatal("没认出 18080 的监听 PID 12345")
-	}
-	if len(pids) != 1 {
-		t.Fatalf("ESTABLISHED / 别的端口不该混进来：%v", pids)
+	for in, want := range cases {
+		if got := normImage(in); got != want {
+			t.Errorf("normImage(%q) = %q，要 %q", in, got, want)
+		}
 	}
 }

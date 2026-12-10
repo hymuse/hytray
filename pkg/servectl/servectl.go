@@ -1,20 +1,31 @@
-// Package servectl 控制托盘所代表的常驻进程（计划任务 / 普通 exe / 端口占用），
+// Package servectl 控制托盘所代表的常驻进程（任务 / 普通 exe / 端口占用），
 // 提供运行态探测与启停。这里的 "service" 是业务语境的「常驻服务」，
-// 不是 Windows Service 或 systemd unit —— 全程用 schtasks / taskkill / netstat，
-// 不碰 sc.exe 与服务控制管理器（SCM）。
+// 不是 Windows Service 或 systemd 系统级 unit。
 //
-// 典型形态是两个计划任务（常驻 + dev）共用一个端口：任务名与镜像名由调用方注入，
+// 典型形态是两个任务（常驻 + dev）共用一个端口：任务名与镜像名由调用方注入，
 // 库内不预设。「现在跑的是哪种」由该端口归属进程的镜像名判定，而不是任务状态
 // （任务 Ready ≠ 进程还活着）。
 //
-// ⚠️ 杀进程纪律：air.exe / node.exe 是**多项目共用**的镜像名，按 IM 全杀会连坐别的
+// 本文件只放**平台无关**的探测与流程编排；系统原语按 build tag 分文件：
+//
+//	proc_windows.go  schtasks / taskkill / netstat / tasklist
+//	proc_linux.go    systemd --user / ss / procfs（信号）
+//	proc_other.go    其余平台全部返回「不支持」，只保证可编译
+//
+// 平台原语契约（每个 proc_<goos>.go 必须全部实现）：
+//
+//	portOwnerPID() (uint32, error)   监听服务端口的进程 PID
+//	imageByPID(pid) (string, error)  进程镜像名（basename，不带路径）
+//	taskInstalled(name) bool         任务 / user unit 是否已注册
+//	runTask(name) error              拉起任务 / user unit
+//	endTasks(names ...string)        尽力结束（错误忽略，任务没在跑是常态）
+//	killByImage(image)               按镜像名杀（尽力）
+//	killPID(pid)                     按 PID 杀（尽力）
+//	killHelpers()                    按 Config.HelperMatch 杀 air / vite 残留（尽力）
+//
+// ⚠️ 杀进程纪律：air / node 是**多项目共用**的镜像名，按 IM 全杀会连坐别的
 // 项目的 dev。这里一律：端口归属按 PID 点杀；watch 残留按「命令行含 HelperMatch
 // 关键字」匹配 —— 别的项目的 air 与 vite 不受影响。HelperMatch 为空时不启这条查杀。
-//
-// ⚠️ `schtasks /end` 不可信（实测：只结 wscript / cmd 包装层，真正的 exe 活下来继续
-// 占端口）⇒ end 之后必须按 PID / 镜像名补杀，再等端口真的放开。
-//
-// 启停动作仅 Windows 有效；本包不碰 Win32 符号，交叉编译不受影响。
 package servectl
 
 import (
@@ -22,10 +33,7 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -33,12 +41,15 @@ import (
 
 // Config 服务控制的可配置项。零值 = 未配置，库内不预设任何项目专属默认值。
 // 调用方托盘启动时按 HYTRAY_* 环境变量注入一次（见 Configure）。
+//
+// TaskResident / TaskDev 的**平台含义**：Windows 是计划任务名，Linux 是
+// systemd user unit 名（如 `hymuse-server.service`，可省 `.service` 后缀）。
 type Config struct {
 	Port         string // 探活端口（真源 HYTRAY_ADDR，见 Addr）；空则探活 false、启停报错
-	TaskResident string // 常驻计划任务名；空则 StartResident 报错
-	TaskDev      string // dev 计划任务名；空则 StartDev 报错
+	TaskResident string // 常驻任务 / user unit 名；空则 StartResident 报错
+	TaskDev      string // dev 任务 / user unit 名；空则 StartDev 报错
 	ImageServer  string // 常驻进程镜像名；空则 Mode 不识别常驻形态
-	ImageDev     string // dev 进程镜像名；空则 Mode 不识别 dev 形态（air.exe 仍认）
+	ImageDev     string // dev 进程镜像名；空则 Mode 不识别 dev 形态（air 仍认）
 	HelperMatch  string // 杀 air/vite 残留的命令行关键字；空则不启 helper 查杀
 }
 
@@ -81,10 +92,10 @@ func Port() string {
 	return current().Port
 }
 
-// TaskResident 常驻计划任务名。
+// TaskResident 常驻任务名。
 func TaskResident() string { return current().TaskResident }
 
-// TaskDev dev 计划任务名。
+// TaskDev dev 任务名。
 func TaskDev() string { return current().TaskDev }
 
 // BaseURL 管理台根地址（托盘「打开面板」的兜底终点）。
@@ -103,7 +114,7 @@ func Running() bool {
 
 // RootDir 仓库根（dev 标记文件 / 日志目录的基准）。
 // 判定顺序：HYTRAY_ROOT 环境变量 → 可执行文件所在目录（托盘 exe 在 <根>/.local/bin/）
-// → 当前工作目录（计划任务的 WorkingDirectory 就是仓库根）。
+// → 当前工作目录（任务的 WorkingDirectory 就是仓库根）。
 // ★ XDG 六类：bin 是六类之一，exe 必须落 .local/bin/；旧布局（exe 直接在 .local/）保留兼容。
 func RootDir() string {
 	if r := strings.TrimSpace(os.Getenv("HYTRAY_ROOT")); r != "" {
@@ -179,78 +190,46 @@ func Mode() string {
 
 func modeOfImage(image string) string {
 	c := current()
-	img := strings.ToLower(image)
+	img := normImage(image)
 	switch {
-	case c.ImageServer != "" && img == strings.ToLower(c.ImageServer):
+	case c.ImageServer != "" && img == normImage(c.ImageServer):
 		return "resident"
-	case (c.ImageDev != "" && img == strings.ToLower(c.ImageDev)) || img == "air.exe":
+	case (c.ImageDev != "" && img == normImage(c.ImageDev)) || img == "air":
 		return "dev"
 	default:
 		return "other"
 	}
 }
 
-// netstatRow 形如 "  TCP    127.0.0.1:<port>    0.0.0.0:0    LISTENING    1234"。
-// 中文 Windows 的状态字仍是英文 LISTENING（scripts/dev.sh 多年实测）。
-var netstatRow = regexp.MustCompile(`^\s*TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)\s*$`)
-
-// portOwnerPID 找出监听服务端口的 PID。
-func portOwnerPID() (uint32, error) {
-	out, err := exec.Command("netstat", "-ano", "-p", "tcp").Output()
-	if err != nil {
-		return 0, fmt.Errorf("netstat 失败：%w", err)
-	}
-	port := Port()
-	for _, line := range strings.Split(string(out), "\n") {
-		m := netstatRow.FindStringSubmatch(line)
-		if m == nil || m[1] != port {
-			continue
-		}
-		pid, err := strconv.ParseUint(m[2], 10, 32)
-		if err != nil || pid == 0 {
-			continue
-		}
-		return uint32(pid), nil
-	}
-	return 0, errors.New("netstat 里没有监听 " + port + " 的行")
-}
-
-// imageByPID 查进程镜像名（tasklist CSV：'"<image>.exe","1234",…'）。
-func imageByPID(pid uint32) (string, error) {
-	out, err := exec.Command("tasklist",
-		"/FI", fmt.Sprintf("PID eq %d", pid), "/FO", "CSV", "/NH").Output()
-	if err != nil {
-		return "", err
-	}
-	s := strings.TrimSpace(string(out))
-	if i := strings.Index(s, "\",\""); i > 0 && strings.HasPrefix(s, "\"") {
-		return strings.Trim(s[:i], "\""), nil
-	}
-	return "", fmt.Errorf("tasklist 认不出 PID %d：%q", pid, s)
+// normImage 归一化进程名：小写 + 去 `.exe` 后缀。
+//
+// Windows 的镜像名带 .exe、Linux 的进程名不带，而配置项由调用方按各平台注入
+// （hymuse 在 Windows 注入 `hymuse-server.exe`）。比较时统一抹平，否则同一份配置
+// 在 Linux 上永远认不出自己 —— Mode() 会恒 other、托盘状态行永远是「未知形态」。
+func normImage(s string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s)), ".exe")
 }
 
 // Stop 停掉当前占用服务端口的实例（常驻或 dev）：
-// end 两个计划任务 → 杀匹配的 air / vite watch 残留 → 按配置的镜像名杀 →
+// 结束两个任务 → 杀匹配的 air / vite watch 残留 → 按配置的镜像名杀 →
 // 按端口 PID 补杀 → 等端口放开（最多 3 秒）。
 func Stop() error {
-	// ① end 任务：任务没在跑会报错，不算失败。两个都 end —— 端口互斥，反正只有一个活着。
-	for _, tn := range []string{TaskResident(), TaskDev()} {
-		_ = exec.Command("schtasks", "/end", "/tn", tn).Run()
-	}
-	// ② 先杀 air（air 的 watch 循环会把被杀的 dev exe 再拉起来，必须先断源头）
+	// ① 结束任务：任务没在跑会报错，不算失败。两个都结束 —— 端口互斥，反正只有一个活着。
+	endTasks(TaskResident(), TaskDev())
+	// ② 先杀 helper（air 的 watch 循环会把被杀的 dev 进程再拉起来，必须先断源头）
 	//    与 vite build --watch（不占端口、不是 air ⇒ 端口反杀漏它）。
 	killHelpers()
 	// ③ 按配置的镜像名杀：空值跳过（未配置就不猜，避免误杀同名进程）。
 	c := current()
 	if c.ImageServer != "" {
-		_ = exec.Command("taskkill", "/F", "/IM", c.ImageServer).Run()
+		killByImage(c.ImageServer)
 	}
 	if c.ImageDev != "" {
-		_ = exec.Command("taskkill", "/F", "/IM", c.ImageDev).Run()
+		killByImage(c.ImageDev)
 	}
-	// ④ 端口归属 PID 补杀（/end 不可信的兜底）。
+	// ④ 端口归属 PID 补杀（任务结束不可信的兜底）。
 	if pid, err := portOwnerPID(); err == nil {
-		_ = exec.Command("taskkill", "/F", "/PID", strconv.FormatUint(uint64(pid), 10)).Run()
+		killPID(pid)
 	}
 	// ⑤ 等端口真的放开，否则紧随的 Start 撞 bind 失败。
 	for i := 0; i < 30; i++ {
@@ -262,42 +241,26 @@ func Stop() error {
 	return fmt.Errorf("服务仍在监听 %s —— 可能有别的实例（手动 go run？）", Addr())
 }
 
-// killHelpers 按「命令行含配置关键字」杀掉本项目的 air.exe 与 node.exe（vite watch）。
-// ⛔ 不按镜像名全杀：air.exe / node.exe 是多项目共用镜像，全杀会连坐别的仓。
-// 关键字来自 Config.HelperMatch；为空则不启查杀 —— 通用库不能替调用方猜关键字。
-func killHelpers() {
-	match := strings.ReplaceAll(current().HelperMatch, "'", "''")
-	if match == "" {
-		return
-	}
-	ps := `Get-CimInstance Win32_Process -Filter "Name='air.exe' or Name='node.exe'" ` +
-		`| Where-Object { $_.CommandLine -match '` + match + `' } ` +
-		`| ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`
-	_ = exec.Command("powershell", "-NoProfile", "-Command", ps).Run()
-}
-
-// StartResident 拉起常驻计划任务，等端口就绪（最多 10 秒）。
-// DevTaskInstalled 本机是否装了 dev 计划任务（TaskDev()）。
+// DevTaskInstalled 本机是否装了 dev 任务（TaskDev()）。
 //
 // 用途：托盘菜单据此决定要不要暴露「dev ↔ 常驻」这条**开发者入口** —— 交付 / 派生项目
 // 的机器上没有这个任务，暴露出去只会让用户点出一个必然失败的菜单项。
 // ⚠️ 调用方必须缓存结果：菜单构建路径不许碰 IO（子进程一个往返就能让右键卡住）。
-func DevTaskInstalled() bool {
-	return exec.Command("schtasks", "/query", "/tn", TaskDev()).Run() == nil
-}
+func DevTaskInstalled() bool { return taskInstalled(TaskDev()) }
 
+// StartResident 拉起常驻任务，等端口就绪（最多 10 秒）。
 func StartResident() error { return startTask(TaskResident(), 10*time.Second) }
 
-// StartDev 拉起 dev 计划任务，等端口就绪。
+// StartDev 拉起 dev 任务，等端口就绪。
 // dev 冷启动 = air 全量编译 + 起 vite watch，实测 10~40 秒 ⇒ 超时给足 90 秒。
 func StartDev() error { return startTask(TaskDev(), 90*time.Second) }
 
 func startTask(name string, wait time.Duration) error {
 	if name == "" {
-		return errors.New("未配置计划任务名（HYTRAY_TASK_RESIDENT / HYTRAY_TASK_DEV）")
+		return errors.New("未配置任务名（HYTRAY_TASK_RESIDENT / HYTRAY_TASK_DEV）")
 	}
-	if out, err := exec.Command("schtasks", "/run", "/tn", name).CombinedOutput(); err != nil {
-		return fmt.Errorf("schtasks /run %s 失败：%v（%s）", name, err, trimOut(out))
+	if err := runTask(name); err != nil {
+		return fmt.Errorf("拉起 %s 失败：%w", name, err)
 	}
 	deadline := time.Now().Add(wait)
 	for time.Now().Before(deadline) {

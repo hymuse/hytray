@@ -232,8 +232,22 @@ Win32 的 `TrackPopupMenu` **默认恒为浅色**，哪怕系统是深色模式�
 > 扩展，否则图标**不显示**（服务不受影响）；② 无图形会话（纯 SSH / 容器）时 `Run`
 > 返回错误，调用方应降级到无头模式。
 >
-> `pkg/servectl` 的启停动作仍**仅 Windows 有效**（计划任务 + `taskkill`），Linux 侧
-> 尚未实现 `systemctl --user` —— 托盘能显示，但菜单里的启停会失败。
+> `pkg/servectl` 的平台覆盖（2026-12-10 补齐 Linux）：
+>
+> | 能力 | Windows | Linux | 其余平台 |
+> |---|---|---|---|
+> | 端口归属 PID | `netstat -ano` | `ss -ltnp`（无 ss 退 `netstat -ltnp`） | 不支持 |
+> | 进程镜像名 | `tasklist` | `/proc/<pid>/exe`（退 `comm`） | 不支持 |
+> | 任务注册探测 | `schtasks /query` | `systemctl --user cat` | 不支持 |
+> | 启停 | `schtasks /run\|/end` + `taskkill` | `systemctl --user start\|stop` | 不支持 |
+> | 残留查杀 | PowerShell CIM 按命令行匹配 | procfs 扫 `cmdline` + 信号 | 不支持 |
+>
+> Linux 上 `Config.TaskResident` / `TaskDev` 的含义是 **systemd user unit 名**
+> （可省 `.service`）。`systemctl --user` 依赖 `XDG_RUNTIME_DIR`：图形会话 / 用户级
+> unit 起的托盘天然有，从 root 或 cron 起的进程没有 —— 报「Failed to connect to bus」。
+> 其余平台（含 macOS）为桩，探测恒 `other`、启停返回「尚未实现」，**不谎报 stopped**。
+> 镜像名比较跨平台归一（小写 + 去 `.exe`）：配置按 Windows 注入 `hymuse-server.exe`，
+> Linux 上进程名是 `hymuse-server`，仍能认成同一形态。
 
 ### 无障碍与动效立场
 

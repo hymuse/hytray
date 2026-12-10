@@ -106,8 +106,11 @@ servectl.Configure(servectl.Config{
 // 菜单回调里：servectl.Mode() 读状态，servectl.Restart() 执行重启
 ```
 
-`service` 指业务语境的「常驻服务」，不是 Windows Service —— 本包用计划任务与普通进程，
-不碰服务控制管理器（SCM）。启停动作仅 Windows 有效。
+`service` 指业务语境的「常驻服务」，不是 Windows Service —— 本包用计划任务 / systemd
+user unit 与普通进程，不碰服务控制管理器（SCM），也不碰 systemd 系统级 unit。
+启停原语按平台分文件：Windows（`schtasks` + `taskkill`）与 Linux（`systemctl --user` +
+procfs 信号）都完整实现，其余平台为桩、返回「尚未实现」。`Config.TaskResident` 在
+Linux 上填 user unit 名（`.service` 可省），详见 [USAGE](docs/USAGE.md)。
 
 ## 设计取舍
 

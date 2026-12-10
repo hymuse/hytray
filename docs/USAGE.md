@@ -243,5 +243,38 @@ go run ./cmd/tray-demo --menu-preview             # 用形态全集样本（含�
 清单见 [README「配套的运行管理」](../README.md#配套的运行管理pkgservectl)节；
 行为边界见 [TRAY-CONTRACT.md](TRAY-CONTRACT.md) §2.3。注意两点：
 
-- `service` 指业务语境的「常驻服务」（计划任务 / 普通 exe），不是 Windows Service；
-- 启停动作仅 Windows 有效，交叉编译不受影响（不碰 Win32 符号）。
+- `service` 指业务语境的「常驻服务」（计划任务 / systemd user unit / 普通 exe），
+  不是 Windows Service，也不是 systemd 系统级 unit；
+- 启停原语按平台分文件（`proc_windows.go` / `proc_linux.go` / `proc_other.go`），
+  公共流程在 `servectl.go`；交叉编译不受影响（不碰 Win32 符号）。
+
+### Linux 接入：`TaskResident` 填 user unit 名
+
+Windows 侧填计划任务名，Linux 侧填 **systemd user unit 名**（`.service` 可省）：
+
+```ini
+# ~/.config/systemd/user/hymuse-server.service
+[Unit]
+Description=hymuse 常驻服务
+
+[Service]
+Type=simple
+WorkingDirectory=/path/to/repo
+ExecStart=/path/to/repo/.local/bin/hymuse-server
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable hymuse-server   # 可选：登录自启
+```
+
+托盘侧只需把 `HYTRAY_TASK_RESIDENT` 设成 `hymuse-server`，其余不变。两个前提：
+
+- `systemctl --user` 需要 `XDG_RUNTIME_DIR`（图形会话里天然有；SSH / root / cron 起的
+  托盘没有，启停会报「Failed to connect to bus」）；
+- `HYTRAY_IMAGE_SERVER` 在 Linux 上不带 `.exe` 也能认 —— 镜像名比较已跨平台归一，
+  填 `hymuse-server.exe` 或 `hymuse-server` 均可。
