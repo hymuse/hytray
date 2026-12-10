@@ -24,6 +24,7 @@ package tray
 import (
 	"sync"
 	"syscall"
+	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -378,7 +379,13 @@ func utf16Ptr(s string) *uint16 {
 	p, _ := syscall.UTF16PtrFromString(s)
 	return p
 }
-func utf16Count(s string) int { return len([]rune(s)) }
+
+// utf16Count 返回字符串的 **UTF-16 码元数** —— Win32 的 cchText（DrawTextW /
+// GetTextExtentPoint32）与 szTip 都以 WCHAR 计，不是以 Unicode 码点计。
+//
+// ★ 不能写 len([]rune(s))：BMP 外的字符（emoji、部分生僻字）在 UTF-16 里占两个
+// 码元（代理对），按 rune 数会**少算一半** ⇒ DrawTextW 只画前半截，菜单标签被腰斩。
+func utf16Count(s string) int { return len(utf16.Encode([]rune(s))) }
 
 // createWindow 建分层无边框窗：光标处弹出（menuOpenAt 覆盖，验证用）、贴屏幕边缘翻转、
 // ACCENT acrylic 真模糊垫底、DWM 暗色。

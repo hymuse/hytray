@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -874,10 +875,23 @@ func ShowBalloon(title, text string, kind BalloonKind) {
 	shellNotify(nimModify, &nid)
 }
 
+// trimUTF16 按 **UTF-16 码元数**截断，且绝不切断代理对。
+//
+// ★ 不能写成 r[:max]（按 rune 切）：max 是 WCHAR 数量（szTip 128 含结尾），
+// 一个 emoji 占 2 个 WCHAR。按 rune 切会给出两倍长度的串 ⇒ 写进 szTip 时被 Win32
+// 二次截断，尾部内容随机丢失；更糟的是切在代理对中间会产出非法 UTF-16。
 func trimUTF16(s string, max int) string {
 	r := []rune(strings.TrimSpace(s))
-	if len(r) > max {
-		r = r[:max]
+	n := 0
+	for i, c := range r {
+		w := utf16.RuneLen(c)
+		if w < 1 { // 无效码点按 1 个 WCHAR 兜底，宁可多留不越界
+			w = 1
+		}
+		if n+w > max {
+			return string(r[:i])
+		}
+		n += w
 	}
 	return string(r)
 }

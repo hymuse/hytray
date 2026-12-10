@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"image/png"
+	"sort"
 )
 
 // iconPixmap SNI 的 IconPixmap 条目：宽、高、ARGB32 像素（网络字节序）。
@@ -54,14 +55,6 @@ func decodeIcon(ico []byte) ([]iconPixmap, error) {
 	out := make([]iconPixmap, 0, count)
 	for i := 0; i < count; i++ {
 		off := 6 + i*16
-		w := int(ico[off])
-		h := int(ico[off+1])
-		if w == 0 {
-			w = 256 // ICO 用 0 表示 256
-		}
-		if h == 0 {
-			h = 256
-		}
 		size := int(binary.LittleEndian.Uint32(ico[off+8 : off+12]))
 		imgOff := int(binary.LittleEndian.Uint32(ico[off+12 : off+16]))
 		if size <= 0 || imgOff < 0 || imgOff+size > len(ico) {
@@ -69,34 +62,43 @@ func decodeIcon(ico []byte) ([]iconPixmap, error) {
 		}
 		blob := ico[imgOff : imgOff+size]
 
+		// 宽高由图像自身头给出（不取目录项），保证 W×H×4 == len(Data)。
 		var data []byte
+		var aw, ah int
 		var err error
 		if bytes.HasPrefix(blob, []byte("\x89PNG\r\n\x1a\n")) {
-			data, err = pngToARGB32(blob, w, h)
+			data, aw, ah, err = pngToARGB32(blob)
 		} else {
-			data, err = dibToARGB32(blob, w, h)
+			data, aw, ah, err = dibToARGB32(blob)
 		}
 		if err != nil {
 			continue
 		}
-		out = append(out, iconPixmap{W: int32(w), H: int32(h), Data: data})
+		out = append(out, iconPixmap{W: int32(aw), H: int32(ah), Data: data})
 	}
 	if len(out) == 0 {
 		return nil, errors.New("ico: 没有任何一档能解码")
 	}
+	// 兑现上面注释的承诺：按面积从小到大，让调用方自选时不必再排。
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].W*out[i].H < out[j].W*out[j].H
+	})
 	return out, nil
 }
 
-// pngToARGB32 解 ICO 内嵌的 PNG 档。
-func pngToARGB32(blob []byte, w, h int) ([]byte, error) {
+// pngToARGB32 解 ICO 内嵌的 PNG 档，返回像素与**图像自身的真实宽高**。
+//
+// ★ 不接收目录项声明的宽高：`iconPixmap.W/H` 必须与 `len(Data)/4` 严格自洽，
+// 否则下游按 W×H×4 读会越界或错位。目录项是外部声明、可被伪造，图像头才是真相。
+func pngToARGB32(blob []byte) ([]byte, int, int, error) {
 	img, err := png.Decode(bytes.NewReader(blob))
 	if err != nil {
-		return nil, err
+		return nil, 0, 0, err
 	}
 	b := img.Bounds()
 	bw, bh := b.Dx(), b.Dy()
 	if bw <= 0 || bh <= 0 {
-		return nil, errors.New("png: 空图")
+		return nil, 0, 0, errors.New("png: 空图")
 	}
 	out := make([]byte, bw*bh*4)
 	for y := 0; y < bh; y++ {
@@ -110,12 +112,10 @@ func pngToARGB32(blob []byte, w, h int) ([]byte, error) {
 			out[o+3] = byte(bl >> 8)
 		}
 	}
-	_ = w
-	_ = h
-	return out, nil
+	return out, bw, bh, nil
 }
 
-// dibToARGB32 解 ICO 内嵌的 BMP/DIB 档。
+// dibToARGB32 解 ICO 内嵌的 BMP/DIB 档，返回像素与**图像自身的真实宽高**。
 //
 // ICO 里的 DIB 与独立 .bmp 有两处不同，都是经典坑：
 //  1. 没有 BITMAPFILEHEADER（直接以 BITMAPINFOHEADER 开头）
@@ -123,14 +123,17 @@ func pngToARGB32(blob []byte, w, h int) ([]byte, error) {
 //
 // 像素自下而上存储（bottom-up），每像素 BGRA。32bpp 下 alpha 通道有效；
 // 若整幅 alpha 全 0（老式图标只给 AND 掩码），按不透明处理，免得整个图标消失。
-func dibToARGB32(blob []byte, w, h int) ([]byte, error) {
+//
+// ★ 尺寸以 DIB 头为准，不再用目录项裁切：目录项与像素数据不一致的畸形档，
+// 若按目录值上报会让 `W×H×4 ≠ len(Data)`，下游按声明尺寸读就越界。
+func dibToARGB32(blob []byte) ([]byte, int, int, error) {
 	const headerSize = 40
 	if len(blob) < headerSize {
-		return nil, errors.New("dib: 头部被截断")
+		return nil, 0, 0, errors.New("dib: 头部被截断")
 	}
 	biSize := int(binary.LittleEndian.Uint32(blob[0:4]))
 	if biSize < headerSize || biSize > len(blob) {
-		return nil, fmt.Errorf("dib: biSize=%d 不合理", biSize)
+		return nil, 0, 0, fmt.Errorf("dib: biSize=%d 不合理", biSize)
 	}
 	biWidth := int(int32(binary.LittleEndian.Uint32(blob[4:8])))
 	biHeight := int(int32(binary.LittleEndian.Uint32(blob[8:12])))
@@ -138,25 +141,18 @@ func dibToARGB32(blob []byte, w, h int) ([]byte, error) {
 	biCompression := binary.LittleEndian.Uint32(blob[16:20])
 
 	if biBitCount != 32 || biCompression != 0 {
-		return nil, fmt.Errorf("dib: 只支持 32bpp 未压缩，实际 %dbpp/compression=%d", biBitCount, biCompression)
+		return nil, 0, 0, fmt.Errorf("dib: 只支持 32bpp 未压缩，实际 %dbpp/compression=%d", biBitCount, biCompression)
 	}
 	realH := biHeight / 2
 	if realH <= 0 || biWidth <= 0 {
-		return nil, fmt.Errorf("dib: 尺寸非法 %dx%d", biWidth, biHeight)
+		return nil, 0, 0, fmt.Errorf("dib: 尺寸非法 %dx%d", biWidth, biHeight)
 	}
-	// 目录项里的宽高优先（可能与 biWidth 不符，按目录项裁切更安全）
-	cw, ch := w, h
-	if cw <= 0 || cw > biWidth {
-		cw = biWidth
-	}
-	if ch <= 0 || ch > realH {
-		ch = realH
-	}
+	cw, ch := biWidth, realH
 
 	rowSize := biWidth * 4
 	pixStart := biSize
 	if pixStart+rowSize*realH > len(blob) {
-		return nil, errors.New("dib: 像素数据被截断")
+		return nil, 0, 0, errors.New("dib: 像素数据被截断")
 	}
 
 	out := make([]byte, cw*ch*4)
@@ -181,5 +177,5 @@ func dibToARGB32(blob []byte, w, h int) ([]byte, error) {
 			out[i] = 0xFF
 		}
 	}
-	return out, nil
+	return out, cw, ch, nil
 }
