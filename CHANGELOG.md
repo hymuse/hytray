@@ -4,7 +4,7 @@
 
 ## [Unreleased]
 
-清理 14 条静态检查遗留：未使用的 Win32 proc 声明与遗留字段、废弃的 `syscall.StringToUTF16`、钩子里恒真的 `nCode >= 0`、赋值后从未使用的变量。
+清理 14 条静态检查遗留（死代码 / 废弃 API / 冗余判断）；社区健康文件（CONTRIBUTING / CODE_OF_CONDUCT / SECURITY）收进 `.github/`，根目录只留 README / LICENSE / CHANGELOG。
 
 ## [v0.9.2] - 2026-12-10
 
