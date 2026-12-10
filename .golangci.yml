@@ -3,9 +3,9 @@
 # 口径：只开「能真跑起来且不靠人肉记」的 linter。gofmt 已在 CI 单独一步跑，
 # 这里不重复；govet 也单独跑，但保留在集合里是为了本地 `golangci-lint run` 一次看全。
 #
-# ★ CI 用 `only-new-issues: true`（等价 --new-from-rev）：本仓接入 lint 时已有 14 条
-# 历史告警（玻璃菜单引擎的未使用 var / 废弃 syscall API 等，见 HANDOFF §4），
-# 全量门会让 CI 恒红 ⇒ 只拦增量，新代码的同类问题一律不许进。
+# ★ 历史告警已于 2026-12-10 清零（14 条：死代码 / 废弃 syscall API / 冗余判断）。
+# CI 仍用 `only-new-issues: true`，只为让新增依赖或工具链升级带进来的噪音不阻塞既有
+# 提交；本地 `golangci-lint run` 干净后可以收紧成全量门。
 
 version: "2"
 

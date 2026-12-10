@@ -37,9 +37,9 @@ jobs:
       # 且托盘测试基本都是纯函数，收益不抵 CI 时长。
       - run: go test -race ./...
 
-  # 静态检查：只拦**增量**。本仓接入 lint 时已有 14 条历史告警（玻璃菜单引擎的
-  # 未使用 var / 废弃 syscall API 等，见 HANDOFF §4），全量门会让 CI 恒红。
-  # only-new-issues 是官方推荐的「老项目接入」姿势：历史不追，新代码不许再犯。
+  # 静态检查：本仓历史告警已于 2026-12-10 清零（14 条死代码 / 废弃 API / 冗余判断），
+  # 保留 only-new-issues 是为了让「新增依赖或工具链升级带进来的噪音」不阻塞既有提交 ——
+  # 真要收紧成全量门，先本地跑一遍 `golangci-lint run` 确认干净。
   lint:
     runs-on: ubuntu-latest
     steps:
