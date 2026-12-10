@@ -49,7 +49,8 @@ import (
 // 调用方托盘启动时按 HYTRAY_* 环境变量注入一次（见 Configure）。
 //
 // TaskResident / TaskDev 的**平台含义**：Windows 是计划任务名，Linux 是
-// systemd user unit 名（如 `hymuse-server.service`，可省 `.service` 后缀）。
+// systemd user unit 名（如 `hymuse-server.service`，可省 `.service` 后缀），
+// darwin 是 launchd user agent 的 label（如 `hymuse-server`，不带后缀）。
 type Config struct {
 	Port         string // 探活端口（真源 HYTRAY_ADDR，见 Addr）；空则探活 false、启停报错
 	TaskResident string // 常驻任务 / user unit 名；空则 StartResident 报错
